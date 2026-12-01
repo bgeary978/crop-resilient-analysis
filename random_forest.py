@@ -217,6 +217,9 @@ def build_report_summary(m_train, cv_mean, m_test, base_acc, years,
         m_train, cv_mean, m_test, base_acc
     )
 
+    gap_te = m_train["accuracy"] - m_test["accuracy"]
+    gap_cv = m_train["accuracy"] - cv_mean["accuracy"]
+
     summary = pd.DataFrame({
         "train": m_train,
         "cv_10fold_mean": cv_mean,
@@ -463,6 +466,10 @@ def main():
     fit, beat_txt = analyse_model_performance(
         m_train, cv_mean, m_test, base_acc
     )
+
+    gap_te = m_train["accuracy"] - m_test["accuracy"]
+    gap_cv = m_train["accuracy"] - cv_mean["accuracy"]
+
     cmdf = pd.DataFrame(cm_te, index=[f"true {c}" for c in CLASSES], columns=[f"pred {c}" for c in CLASSES]).reset_index().rename(columns={"index": ""})
     rep = f"""# Random Forest report - Irish crop yield class prediction
 
@@ -508,7 +515,7 @@ Confusion matrix (test years; rows = true class, columns = predicted):
   very complex trees overfit (training near 1.0 while CV stays lower). The dashed line marks the setting chosen.
 
 ## 6. 10-fold cross-validation (each fold)
-{md_table(pd.concat([cv, pd.DataFrame([summary_row])]), floatfmt='{:.3f}')}
+{md_table(cv_results, floatfmt='{:.3f}')}
 
 Notes: AUC is `nan` when a fold's held-out year contains only one yield class (AUC needs at least two). Single-year folds have very few
 independent observations, so individual fold scores swing widely (the std row in `cv_fold_results.csv` shows this); read the mean, not any one fold.
