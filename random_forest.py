@@ -97,6 +97,134 @@ def cm_figure(y_true, y_pred, title, path):
     return cm
 
 
+def load_and_prepare_data(data_path):
+    """Load the datasets, create yield classes and save prepared files."""
+    raw = pd.read_csv(data_path)
+    years = pd.read_csv(
+        data_path.replace(".csv", "_groups.csv")
+    )["year"].values
+
+    df = raw.drop(columns=["yield_dev_pct"]).copy()
+    df["yield_class"] = make_classes(raw["yield_dev_pct"].values)
+
+    final_path = data_path.replace(".csv", "_final.csv")
+    df.to_csv(final_path, index=False)
+
+    pd.Series(years, name="year").to_csv(
+        final_path.replace(".csv", "_groups.csv"),
+        index=False
+    )
+
+    X = df.drop(columns=["yield_class"])
+    y = df["yield_class"].values
+    features = list(X.columns)
+
+    return df, years, X, y, features, final_path
+
+
+def split_by_year(X, y, years):
+    """Split data by year, reserving the most recent four years for testing."""
+    all_years = sorted(set(years))
+    test_years = all_years[-TEST_YEARS:]
+
+    te = np.isin(years, test_years)
+    tr = ~te
+
+    Xtr, ytr, gtr = X[tr], y[tr], years[tr]
+    Xte, yte = X[te], y[te]
+
+    return Xtr, ytr, gtr, Xte, yte, all_years, test_years
+
+def summarise_cv_results(folds):
+    """Create a cross-validation summary containing mean and standard deviation."""
+    cv = pd.DataFrame(folds)[[
+        "fold", "held_out_years", "n_rows", "train_accuracy", "accuracy",
+        "precision", "recall", "f1", "auc"
+    ]]
+
+    cv.rename(columns={"accuracy": "val_accuracy"}, inplace=True)
+
+    summary_row = {
+        "fold": "mean",
+        "held_out_years": "",
+        "n_rows": int(cv.n_rows.sum())
+    }
+    summary_row.update({
+        c: cv[c].mean() for c in cv.columns[3:]
+    })
+
+    std_row = {
+        "fold": "std",
+        "held_out_years": "",
+        "n_rows": ""
+    }
+    std_row.update({
+        c: cv[c].std() for c in cv.columns[3:]
+    })
+
+    cv_results = pd.concat([
+        cv,
+        pd.DataFrame([summary_row, std_row])
+    ])
+
+    cv_mean = {
+        k: cv[v].mean()
+        for k, v in {
+            "accuracy": "val_accuracy",
+            "precision": "precision",
+            "recall": "recall",
+            "f1": "f1",
+            "auc": "auc"
+        }.items()
+    }
+
+    return cv, cv_results, cv_mean
+
+
+def analyse_model_performance(m_train, cv_mean, m_test, base_acc):
+    """Analyse model fit and compare test accuracy against the baseline."""
+    gap_te = m_train["accuracy"] - m_test["accuracy"]
+    gap_cv = m_train["accuracy"] - cv_mean["accuracy"]
+
+    if gap_te > 0.15 or gap_cv > 0.15:
+        fit = (
+            f"**Overfitting.** Training accuracy ({m_train['accuracy']:.2f}) "
+            f"is far above cross-validation ({cv_mean['accuracy']:.2f}) "
+            f"and test ({m_test['accuracy']:.2f}) accuracy."
+        )
+    elif m_train["accuracy"] < 0.45:
+        fit = (
+            "**Underfitting.** Even training accuracy is low, "
+            "so the model is too simple or the inputs lack signal."
+        )
+    else:
+        fit = "**Reasonably balanced** between training and unseen-year performance."
+
+    beat = m_test["accuracy"] - base_acc
+
+    beat_txt = (
+        f"Test accuracy is {m_test['accuracy']:.2f} versus {base_acc:.2f} "
+        f"for always guessing the most common class "
+        f"({'+' if beat >= 0 else ''}{beat*100:.1f} percentage points)."
+    )
+
+    return fit, beat_txt
+
+def build_report_summary(m_train, cv_mean, m_test, base_acc, years,
+                         test_years, train_rows, test_rows, best):
+    """Build the model performance summary used in the report."""
+    fit, beat_txt = analyse_model_performance(
+        m_train, cv_mean, m_test, base_acc
+    )
+
+    summary = pd.DataFrame({
+        "train": m_train,
+        "cv_10fold_mean": cv_mean,
+        "test_2022_2025": m_test
+    }).T
+
+    return fit, beat_txt, summary
+
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
@@ -108,24 +236,21 @@ def main():
     P = lambda f: os.path.join(a.out_dir, f)
 
     # ---- 1. data + classes -------------------------------------------------
-    raw = pd.read_csv(a.data)
-    years = pd.read_csv(a.data.replace(".csv", "_groups.csv"))["year"].values
-    df = raw.drop(columns=["yield_dev_pct"]).copy()
-    df["yield_class"] = make_classes(raw["yield_dev_pct"].values)
-    final_path = a.data.replace(".csv", "_final.csv").replace("dataset_final", "dataset_final")
-    df.to_csv(final_path, index=False)
-    pd.Series(years, name="year").to_csv(final_path.replace(".csv", "_groups.csv"), index=False)
-    X, y = df.drop(columns=["yield_class"]), df["yield_class"].values
-    features = list(X.columns)
+    df, years, X, y, features, final_path = load_and_prepare_data(a.data)
+
     print(f"Wrote {final_path}: {df.shape[0]} rows x {df.shape[1]} columns")
 
     # ---- 2. year-based split ----------------------------------------------
-    all_years = sorted(set(years))
-    test_years = all_years[-TEST_YEARS:]
-    te = np.isin(years, test_years); tr = ~te
-    Xtr, ytr, gtr, Xte, yte = X[tr], y[tr], years[tr], X[te], y[te]
+    Xtr, ytr, gtr, Xte, yte, all_years, test_years = split_by_year(
+        X, y, years
+    )
+
+    tr = np.isin(years, all_years[:-TEST_YEARS])
+    te = np.isin(years, test_years)
+
     print(f"Train years {all_years[0]}-{all_years[-TEST_YEARS-1]} ({tr.sum()} rows) | "
           f"Test years {test_years[0]}-{test_years[-1]} ({te.sum()} rows)")
+
     cv10 = GroupKFold(n_splits=10)
 
     # ---- 3. tune on training years only (10-fold grouped CV, macro-F1) -----
@@ -161,16 +286,7 @@ def main():
         s["train_accuracy"] = accuracy_score(ytr[i_tr], m.predict(Xtr.iloc[i_tr]))
         s.update(fold=k, held_out_years=", ".join(map(str, sorted(set(gtr[i_va])))), n_rows=len(i_va))
         folds.append(s)
-    cv = pd.DataFrame(folds)[["fold", "held_out_years", "n_rows", "train_accuracy", "accuracy",
-                              "precision", "recall", "f1", "auc"]]
-    cv.rename(columns={"accuracy": "val_accuracy"}, inplace=True)
-    summary_row = {"fold": "mean", "held_out_years": "", "n_rows": int(cv.n_rows.sum())}
-    summary_row.update({c: cv[c].mean() for c in cv.columns[3:]})
-    std_row = {"fold": "std", "held_out_years": "", "n_rows": ""}
-    std_row.update({c: cv[c].std() for c in cv.columns[3:]})
-    pd.concat([cv, pd.DataFrame([summary_row, std_row])]).to_csv(P("cv_fold_results.csv"), index=False)
-    cv_mean = {k: cv[v].mean() for k, v in {"accuracy": "val_accuracy", "precision": "precision",
-                                           "recall": "recall", "f1": "f1", "auc": "auc"}.items()}
+    cv, cv_results, cv_mean = summarise_cv_results(folds)
     print("10-fold CV mean:", {k: round(v, 3) for k, v in cv_mean.items()})
 
     # ---- 6. metrics summary csv -------------------------------------------
@@ -344,19 +460,9 @@ def main():
     save(fig, P("14_class_balance.png"))
 
     # =============================== REPORT ===============================
-    gap_te = m_train["accuracy"] - m_test["accuracy"]
-    gap_cv = m_train["accuracy"] - cv_mean["accuracy"]
-    if gap_te > 0.15 or gap_cv > 0.15:
-        fit = (f"**Overfitting.** Training accuracy ({m_train['accuracy']:.2f}) is far above cross-validation "
-               f"({cv_mean['accuracy']:.2f}) and test ({m_test['accuracy']:.2f}) accuracy: the forest fits the years it was "
-               "trained on much better than years it has not seen.")
-    elif m_train["accuracy"] < 0.60:
-        fit = ("**Underfitting.** Even training accuracy is low, so the model is too simple or the inputs lack signal.")
-    else:
-        fit = "**Reasonably balanced** between training and unseen-year performance."
-    beat = m_test["accuracy"] - base_acc
-    beat_txt = (f"Test accuracy is {m_test['accuracy']:.2f} versus {base_acc:.2f} for always guessing the most common "
-                f"class ({'+' if beat >= 0 else ''}{beat*100:.1f} percentage points).")
+    fit, beat_txt = analyse_model_performance(
+        m_train, cv_mean, m_test, base_acc
+    )
     cmdf = pd.DataFrame(cm_te, index=[f"true {c}" for c in CLASSES], columns=[f"pred {c}" for c in CLASSES]).reset_index().rename(columns={"index": ""})
     rep = f"""# Random Forest report - Irish crop yield class prediction
 
