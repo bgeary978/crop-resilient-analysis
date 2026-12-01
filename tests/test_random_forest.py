@@ -82,9 +82,5 @@ class TestRandomForestHelpers(unittest.TestCase):
 
         self.assertEqual(md_table(dataframe), expected)
 
-    def test_ci_failure_demo(self):
-        self.assertEqual(1, 2)
-
-
 if __name__ == "__main__":
     unittest.main()
