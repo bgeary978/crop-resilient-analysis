@@ -20,3 +20,4 @@ Thumbs.db
 *.mp4
 *.mov
 screenrecording/
+rf_data/evaluation_cache.json
