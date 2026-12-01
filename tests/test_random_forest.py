@@ -420,5 +420,52 @@ class TestRandomForestHelpers(unittest.TestCase):
         self.assertAlmostEqual(summary.loc["cv_10fold_mean", "accuracy"], 0.7)
         self.assertAlmostEqual(summary.loc["test_2022_2025", "accuracy"], 0.65)
 
+    def test_data_preparation_creates_files_and_split_outputs(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            data_path = os.path.join(temp_dir, "dataset.csv")
+
+            # Create a small dataset spanning five years.
+            raw_data = pd.DataFrame({
+                "year": [2018, 2019, 2020, 2021, 2022],
+                "temperature": [10, 12, 14, 16, 18],
+                "yield_dev_pct": [-20, -5, 0, 5, 20]
+            })
+
+            raw_data.to_csv(data_path, index=False)
+
+            pd.Series(
+                [2018, 2019, 2020, 2021, 2022],
+                name="year"
+            ).to_csv(
+                os.path.join(temp_dir, "dataset_groups.csv"),
+                index=False
+            )
+
+            # Prepare the data and check the generated files.
+            df, years, X, y, features, final_path = (
+                load_and_prepare_data(data_path)
+            )
+
+            groups_path = final_path.replace(".csv", "_groups.csv")
+
+            self.assertTrue(os.path.exists(final_path))
+            self.assertTrue(os.path.exists(groups_path))
+            self.assertEqual(len(df), 5)
+            self.assertIn("yield_class", df.columns)
+            self.assertNotIn("yield_dev_pct", df.columns)
+
+            # Check that the prepared data can be split by year.
+            Xtr, ytr, gtr, Xte, yte, all_years, test_years = (
+                split_by_year(X, y, years)
+            )
+
+            self.assertEqual(len(Xtr) + len(Xte), 5)
+            self.assertEqual(len(Xte), 4)
+            self.assertEqual(list(test_years), [2019, 2020, 2021, 2022])
+            self.assertEqual(len(gtr), len(Xtr))
+            self.assertEqual(len(ytr), len(Xtr))
+            self.assertEqual(len(yte), len(Xte))
+
+
 if __name__ == "__main__":
     unittest.main()
