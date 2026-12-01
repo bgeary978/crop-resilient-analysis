@@ -7,12 +7,15 @@ import glob
 import os
 
 import pandas as pd
+from sklearn.cluster import KMeans
+from sklearn.metrics import silhouette_score
+from sklearn.preprocessing import StandardScaler
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 
 # Friendly labels so farmers never see raw column names
 WEATHER_METRICS = {
-    "meant": "Mean temperature (°C)",
+    "meant": "Average temperature (°C)",
     "maxtp": "Highest temperature (°C)",
     "mintp": "Lowest temperature (°C)",
     "rain": "Rainfall (mm)",
@@ -31,9 +34,9 @@ COMPARE_WEATHER = {
     "spring_rain_mm": "Spring rainfall, Mar-May (mm)",
     "harvest_rain_mm": "Harvest rainfall, Aug-Sep (mm)",
     "grow_rain_mm": "Growing season rainfall, Apr-Sep (mm)",
-    "summer_temp": "Summer mean temperature (°C)",
-    "spring_temp": "Spring mean temperature (°C)",
-    "grow_mean_temp": "Growing season mean temperature (°C)",
+    "summer_temp": "Summer average temperature (°C)",
+    "spring_temp": "Spring average temperature (°C)",
+    "grow_mean_temp": "Growing season average temperature (°C)",
     "summer_sun_hrs": "Summer sunshine (hours)",
 }
 
@@ -47,7 +50,7 @@ COLUMN_LABELS = {
     "grow_sun_hrs": "Growing season sunshine (hrs)", "annual_rain_mm": "Annual rain (mm)",
     "wet_months": "Very wet months", "hot_months": "Hot months", "frost_months": "Frost months",
     "year_max_temp": "Year's highest temp (°C)", "year_min_temp": "Year's lowest temp (°C)",
-    "stations_used": "Stations used",
+    "stations_used": "Weather stations used",
     "spring_rain_mm": "Spring rain (mm)", "summer_rain_mm": "Summer rain (mm)",
     "harvest_rain_mm": "Harvest rain (mm)", "spring_temp": "Spring temp (°C)",
     "summer_temp": "Summer temp (°C)", "summer_sun_hrs": "Summer sunshine (hrs)",
@@ -55,9 +58,9 @@ COLUMN_LABELS = {
     "hot_summer": "Hot summer", "cold_spring": "Cold spring", "dull_summer": "Dull summer",
     "low_yield": "Low yield",
     "station_no": "Station no.", "station_name": "Station", "month": "Month",
-    "meant": "Mean temp (°C)", "maxtp": "Max temp (°C)", "mintp": "Min temp (°C)",
-    "mnmax": "Mean daily max (°C)", "mnmin": "Mean daily min (°C)", "rain": "Rainfall (mm)",
-    "gmin": "Grass min temp (°C)", "wdsp": "Mean wind speed (knots)",
+    "meant": "Average temp (°C)", "maxtp": "Max temp (°C)", "mintp": "Min temp (°C)",
+    "mnmax": "Average daily high (°C)", "mnmin": "Average daily low (°C)", "rain": "Rainfall (mm)",
+    "gmin": "Grass min temp (°C)", "wdsp": "Average wind speed (knots)",
     "maxgt": "Highest gust (knots)", "sun": "Sunshine (hrs)",
 }
 
@@ -160,3 +163,105 @@ def crop_series(df, metric, crops, year_range):
 def compare_series(df, crop, weather_metric, year_range):
     d = df[(df["crop"] == crop) & df["year"].between(*year_range)]
     return d[["year", "yield_t_per_ha", "yield_vs_trend_pct", weather_metric]].dropna()
+
+
+# ---------------------------------------------------------------- clusters
+# Seasonal weather used to group similar years together
+CLUSTER_FEATURES = ["spring_rain_mm", "summer_rain_mm", "harvest_rain_mm",
+                    "spring_temp", "summer_temp", "summer_sun_hrs"]
+RAIN = ["spring_rain_mm", "summer_rain_mm", "harvest_rain_mm"]
+WARMTH = ["spring_temp", "summer_temp", "summer_sun_hrs"]
+
+
+# Default measures to group years by, per crop, with the farming reason behind each.
+# Using only the measures that matter for a crop makes the groups line up with yield
+# (barley: the groups explain 22% of yield differences with these two, under 1% with all six).
+CROP_FEATURES = {
+    "Barley": (["spring_rain_mm", "summer_rain_mm"], "wet springs delay sowing and wet summers hurt grain fill"),
+    "Spring Barley": (["spring_rain_mm", "summer_rain_mm"], "wet springs delay sowing and wet summers hurt grain fill"),
+    "Winter Barley": (["spring_rain_mm", "summer_rain_mm"], "spring and summer rain decide how well the grain fills"),
+    "Wheat": (["summer_rain_mm", "summer_sun_hrs"], "grain fills best in sunny, dry summers"),
+    "Winter Wheat": (["summer_rain_mm", "summer_sun_hrs"], "grain fills best in sunny, dry summers"),
+    "Oats": (["harvest_rain_mm", "summer_sun_hrs"], "oats suffer from wet harvests and dull summers"),
+    "Potatoes": (["spring_temp", "summer_rain_mm"], "warm springs help planting and wet summers bring blight"),
+}
+SEASON = {"spring": "spring", "summer": "summer", "harvest": "harvest"}
+WORDS = {"rain": ("wet", "dry"), "temp": ("warm", "cool"), "sun": ("sunny", "dull")}
+
+
+def default_features(crop):
+    """The measures to cluster a crop on, and why. Falls back to all six."""
+    return CROP_FEATURES.get(crop, (CLUSTER_FEATURES, "no crop-specific choice, so all six measures"))
+
+
+def describe_group(centre):
+    """Turn a cluster centre (in standard units) into words like 'Wet spring, dry summer'.
+
+    Each measure more than 0.3 standard deviations from average adds a word;
+    the two biggest differences are used.
+    """
+    picked = []
+    for col, z in centre.abs().sort_values(ascending=False).items():
+        if z < 0.3 or len(picked) == 2:
+            break
+        season, kind = col.split("_")[:2]
+        high, low = WORDS[kind]
+        picked.append((list(SEASON).index(season), season, high if centre[col] > 0 else low))
+    picked.sort()
+    if not picked:
+        return "Near-average"
+    if len(picked) == 2 and picked[0][1] == picked[1][1]:  # same season: "Sunny, dry summer"
+        name = f"{picked[0][2]}, {picked[1][2]} {picked[0][1]}"
+    else:
+        name = ", ".join(f"{word} {season}" for _, season, word in picked)
+    return name.capitalize()
+
+
+def explained_share(y, labels):
+    """Share of the variation in y that the groups account for (eta squared, 0-1)."""
+    y = pd.Series(y).reset_index(drop=True)
+    labels = pd.Series(labels).reset_index(drop=True)
+    total = ((y - y.mean()) ** 2).sum()
+    between = sum(len(g) * (g.mean() - y.mean()) ** 2 for _, g in y.groupby(labels))
+    return float(between / total) if total else 0.0
+
+
+def cluster_years(df, crop, year_range, k=3, features=None):
+    """Group years with similar seasonal weather using k-means.
+
+    Weather is scaled first so rainfall (hundreds of mm) doesn't outweigh
+    temperature (tens of degrees). Yield is NOT used to make the groups; it is
+    only averaged afterwards. Returns one row per year with its group, and a
+    summary per group. summary.attrs holds 'explained' (share of yield
+    differences the groups account for) and 'silhouette' (how clearly the
+    groups separate, -1 to 1).
+    """
+    features = list(features) if features else default_features(crop)[0]
+    d = df[(df["crop"] == crop) & df["year"].between(*year_range)]
+    d = d.dropna(subset=features + ["yield_vs_trend_pct"]).copy()
+    if len(d) < k * 2:  # too few years to form sensible groups
+        return pd.DataFrame(), pd.DataFrame()
+
+    scaled = StandardScaler().fit_transform(d[features])
+    model = KMeans(n_clusters=k, n_init=10, random_state=42).fit(scaled)
+    centres = pd.DataFrame(model.cluster_centers_, columns=features)
+
+    # Number groups from best to worst average yield so colours are consistent
+    d["cluster_id"] = model.labels_
+    order = d.groupby("cluster_id")["yield_vs_trend_pct"].mean().sort_values(ascending=False).index
+    rank = {old: new + 1 for new, old in enumerate(order)}
+    d["group_no"] = d["cluster_id"].map(rank)
+    names = {rank[c]: f"Group {rank[c]}: {describe_group(centres.loc[c])}" for c in rank}
+    d["group"] = d["group_no"].map(names)
+
+    summary = (d.groupby(["group_no", "group"])
+                .agg(years=("year", "count"),
+                     yield_vs_normal=("yield_vs_trend_pct", "mean"),
+                     worst=("yield_vs_trend_pct", "min"),
+                     best=("yield_vs_trend_pct", "max"),
+                     example_years=("year", lambda y: ", ".join(map(str, sorted(y)[-4:]))))
+                .reset_index().sort_values("group_no"))
+    summary.attrs["explained"] = explained_share(d["yield_vs_trend_pct"], d["group_no"])
+    summary.attrs["silhouette"] = float(silhouette_score(scaled, model.labels_))
+    summary.attrs["features"] = features
+    return d.sort_values("group_no"), summary

@@ -139,3 +139,60 @@ def test_every_processed_column_has_a_label(crops, weather):
     for df in (crops, weather.drop(columns="date")):
         missing = [c for c in df.columns if c not in dl.COLUMN_LABELS]
         assert missing == []
+
+
+# ---- weather pattern clusters ----
+@pytest.mark.parametrize("k", [2, 3, 5])
+def test_every_year_gets_one_of_k_groups(crops, k):
+    d, summary = dl.cluster_years(crops, "Barley", [1963, 2025], k)
+    assert d["group_no"].nunique() == k
+    assert len(summary) == k
+    assert d["group"].notna().all()
+    assert summary["years"].sum() == len(d)
+
+
+def test_clusters_are_repeatable(crops):
+    a, _ = dl.cluster_years(crops, "Wheat", [1963, 2025], 3)
+    b, _ = dl.cluster_years(crops, "Wheat", [1963, 2025], 3)
+    assert a["group"].tolist() == b["group"].tolist()
+
+
+def test_groups_numbered_best_yield_first(crops):
+    _, summary = dl.cluster_years(crops, "Oats", [1963, 2025], 4)
+    assert summary["yield_vs_normal"].is_monotonic_decreasing
+
+
+def test_too_few_years_returns_nothing(crops):
+    d, summary = dl.cluster_years(crops, "Barley", [2020, 2022], 3)
+    assert d.empty and summary.empty
+
+
+def test_crop_specific_features_are_used(crops):
+    _, summary = dl.cluster_years(crops, "Barley", [1980, 2025], 3)
+    assert summary.attrs["features"] == ["spring_rain_mm", "summer_rain_mm"]
+    _, other = dl.cluster_years(crops, "Peas, Dry", [1980, 2025], 3)
+    assert other.attrs["features"] == dl.CLUSTER_FEATURES
+
+
+def test_custom_features_override_default(crops):
+    _, summary = dl.cluster_years(crops, "Barley", [1980, 2025], 3, ["summer_temp"])
+    assert summary.attrs["features"] == ["summer_temp"]
+
+
+def test_crop_features_relate_to_yield_better_than_all_six(crops):
+    _, chosen = dl.cluster_years(crops, "Barley", [1980, 2025], 3)
+    _, all_six = dl.cluster_years(crops, "Barley", [1980, 2025], 3, dl.CLUSTER_FEATURES)
+    assert chosen.attrs["explained"] > all_six.attrs["explained"]
+    assert 0 <= chosen.attrs["explained"] <= 1 and -1 <= chosen.attrs["silhouette"] <= 1
+
+
+def test_explained_share_extremes():
+    assert dl.explained_share([1, 1, 5, 5], [0, 0, 1, 1]) == 1.0
+    assert dl.explained_share([1, 5, 1, 5], [0, 0, 1, 1]) == 0.0
+
+
+def test_group_names_read_naturally():
+    import pandas as pd
+    centre = pd.Series({"summer_rain_mm": -0.8, "summer_sun_hrs": 0.6, "spring_temp": 0.1})
+    assert dl.describe_group(centre) == "Dry, sunny summer"
+    assert dl.describe_group(pd.Series({"spring_rain_mm": 0.1})) == "Near-average"
