@@ -3,4 +3,5 @@ dash==4.5.0
 plotly==7.1.0
 pandas==3.0.5
 numpy==2.5.3
+scikit-learn==1.7.2
 pytest==9.1.1
