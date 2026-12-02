@@ -486,6 +486,40 @@ def rf_tech_note():
 
 RF_TECH_NOTE = rf_tech_note()
 
+
+def rf_facts():
+    """Numbers quoted in the Yield model explanations, read from the evaluation so they stay correct."""
+    e = rm.evaluation()
+    cm = e["confusion"]
+    recall = {c: cm[i][i] / max(cm[i].sum(), 1) * 100 for i, c in enumerate(rm.CLASSES)}
+    imp = e["importance"]
+    helpful = imp[imp["test_drop_pts"] > 0.5].sort_values("test_drop_pts", ascending=False)["label"]
+    return {"low": recall["Low"], "high": recall["High"], "normal": recall["Normal"],
+            "never_normal": cm[:, rm.CLASSES.index("Normal")].sum() == 0,
+            "train": e["folds"]["train_accuracy"].mean() * 100, "cv": e["folds"]["accuracy"].mean() * 100,
+            "helpful": [h.split(" (")[0].lower() for h in helpful]}
+
+
+RF = rf_facts()
+
+
+def rf_confusion_text():
+    if RF["never_normal"]:
+        tail = [", but it ", html.B("never predicts Normal"), ", so every normal year gets called Low or High."]
+    else:
+        tail = [f", and {RF['normal']:.0f}% for normal years."]
+    return [html.B("Here: "), f"recall is {RF['low']:.0f}% for poor years and {RF['high']:.0f}% for good years",
+            *tail, " That's why its precision is low: when it says Low or High, it's often wrong. Treat a Low or "
+            "High as a warning, not a certainty."]
+
+
+def rf_importance_text():
+    if RF["helpful"]:
+        names = " and ".join(RF["helpful"])
+        return [html.B("Grey bars at or below zero: "), "the model uses that weather, but it doesn't help on new "
+                f"years. Only {names} {'helps' if len(RF['helpful']) == 1 else 'help'} on the test years."]
+    return [html.B("Grey bars at or below zero: "), "the model uses that weather, but none of it helps on new years."]
+
 FORECAST_NAMES = {"Linear Regression": "Linear regression", "Decision Tree": "Decision tree"}
 FORECAST_METHODS = {"Linear Regression": "a straight-line fit", "Decision Tree": "yes/no weather rules"}
 
@@ -545,9 +579,7 @@ model_page = html.Div([
                   "happened; each column is what the model said. Each cell shows how many times, and what share of "
                   "that row."],
                  "The diagonal, top-left to bottom-right, is where it was right; everything else is a miss.",
-                 [html.B("Here: "), "recall is high for poor years (83%) and good years (85%), but it ", html.B("never "
-                  "predicts Normal"), ", so every normal year gets called Low or High. That's why its precision is low: "
-                  "when it says Low or High, it's often wrong. Treat a Low or High as a warning, not a certainty."],
+                 rf_confusion_text(),
              )]),
     ], className="two-col"),
     html.Div([
@@ -561,27 +593,23 @@ model_page = html.Div([
                  [html.B("Blue, permutation importance: "), "each feature is shuffled (scrambled) on the test years and "
                   "the drop in accuracy is measured. A big drop means that feature really helps on years the model "
                   "hasn't seen."],
-                 [html.B("Grey bars at or below zero: "), "the forecast uses that weather, but it doesn't help on new "
-                  "years. Early-summer rain and summer sunshine are the clearest real signals."],
+                 rf_importance_text(),
              )]),
         card("10-fold cross-validation, fold by fold",
              subtitle="Each fold holds back some years, learns from the rest, then is scored on the held-back years.",
              children=[dcc.Graph(id="rf-folds", config=GRAPH_CONFIG), explain(
                  "Each pair of bars is one fold, labelled with the year(s) held back. Whole years are held back "
                  "together so the model can't peek at the same year in training.",
-                 [html.B("Grey, training accuracy: "), "how often it was right on the years it learned from (about 75% "
-                  "every time). ", html.B("Blue, validation accuracy: "), "how often it was right on the held-back "
-                  "years, which swings from 0 to 100%."],
+                 [html.B("Grey, training accuracy: "), f"how often it was right on the years it learned from (about "
+                  f"{RF['train']:.0f}% every time). ", html.B("Blue, validation accuracy: "), "how often it was right on "
+                  "the held-back years, which swings from 0 to 100%."],
                  "It swings because in a single year most crops and months tend to get the same answer, so a fold is "
-                 "nearly all right or all wrong. Look at the dotted average (34%), not any single fold.",
+                 f"nearly all right or all wrong. Look at the dotted average ({RF['cv']:.0f}%), not any single fold.",
              )]),
     ], className="two-col"),
     card("Try a season (random forest)",
          subtitle="Start from a typical season and change the weather. The random forest gives the probability of a "
                   "Low, Normal or High yield.",
-         extra=dcc.RadioItems(id="rf-sown", options=[{"label": "Spring-sown", "value": 0},
-                                                     {"label": "Winter-sown", "value": 1}],
-                              value=0, inline=True, className="seg"),
          children=[
         html.Div([rf_slider(c) for c in RF_SLIDERS[:3]], className="row"),
         html.Div([rf_slider(c) for c in RF_SLIDERS[3:]], className="row"),
@@ -593,6 +621,12 @@ model_page = html.Div([
              "sample of the years. Each tree votes, and the share of votes is the probability shown."],
             "Weather without a slider stays at its usual level. Move one slider at a time to see what pushes the "
             "forecast towards low or high.",
+            [html.B("No crop input: "), "the updated model was trained on the 12 weather measures only (winter-sown, "
+             "monthly temperature and monthly sunshine were removed to reduce overfitting), so the same weather gives "
+             "the same answer for every crop."],
+            [html.B("Settings: "), "300 trees, at most 3 questions deep, at least 96 rows per leaf, a random subset of "
+             "the weather tried at each split, and balanced classes so Low years count as much as High ones. They "
+             "were chosen by testing 120 combinations with 10-fold cross-validation on the training years only."],
         ),
         html.P("The model is only a little better than the baseline (always guessing), so read this as a lean, "
                "not a promise. "
@@ -1069,9 +1103,9 @@ def update_rf_overview(page):
 
 
 @app.callback(Output("rf-proba", "figure"), Output("rf-verdict", "children"),
-              Input("rf-sown", "value"), *[Input(f"rf-{c}", "value") for c in RF_SLIDERS])
-def update_rf_classify(sown, *values):
-    season = rm.typical_season(sown)
+              *[Input(f"rf-{c}", "value") for c in RF_SLIDERS])
+def update_rf_classify(*values):
+    season = rm.typical_season()
     for col, v in zip(RF_SLIDERS, values):
         season[col] = v
     proba = rm.classify(season)

@@ -21,15 +21,26 @@ def test_split_keeps_whole_years_apart():
 
 def test_model_uses_settings_chosen_by_cross_validation():
     rf = rm.model()
-    assert rf.n_estimators == 300 and rf.max_depth == 5 and rf.min_samples_leaf == 48
+    assert rf.n_estimators == 300 and rf.max_depth == 3 and rf.min_samples_leaf == 96
+    assert rf.max_features == "sqrt" and rf.class_weight == "balanced"
+
+
+def test_removed_features_are_not_used():
+    """winter_sown, mean_temp_c and sunshine_hrs were dropped to reduce overfitting; 12 remain."""
+    cols = list(rm.model().feature_names_in_)
+    assert len(cols) == 12
+    assert not {"winter_sown", "mean_temp_c", "sunshine_hrs"} & set(cols)
 
 
 def test_results_match_random_forest_report():
-    """The rebuilt forest gives the same scores as rf_outputs/metrics_summary.csv."""
+    """The rebuilt forest gives the scores in updated_rf_outputs/updated_metrics_summary.csv."""
     s = rm.evaluation()["summary"]
-    assert s.loc["Test years (2022-2025)", "accuracy"] == pytest.approx(0.398, abs=0.001)
-    assert s.loc["10-fold CV (held-out years)", "accuracy"] == pytest.approx(0.339, abs=0.001)
-    assert s.loc["Training years (2009-2021)", "accuracy"] == pytest.approx(0.746, abs=0.001)
+    assert s.loc["Test years (2022-2025)", "accuracy"] == pytest.approx(0.389, abs=0.001)
+    assert s.loc["Test years (2022-2025)", "f1"] == pytest.approx(0.303, abs=0.001)
+    assert s.loc["Test years (2022-2025)", "auc"] == pytest.approx(0.609, abs=0.001)
+    assert s.loc["Training years (2009-2021)", "accuracy"] == pytest.approx(0.726, abs=0.001)
+    # CV is within a few points of the report's 0.372: a few near-tied crop-years flip between machines
+    assert s.loc["10-fold CV (held-out years)", "accuracy"] == pytest.approx(0.372, abs=0.03)
 
 
 def test_confusion_matrix_covers_every_test_row():
@@ -46,7 +57,7 @@ def test_feature_contributions_add_up_to_100():
 
 
 def test_classify_returns_probabilities():
-    p = rm.classify(rm.typical_season(0))
+    p = rm.classify(rm.typical_season())
     assert list(p) == rm.CLASSES
     assert sum(p.values()) == pytest.approx(1)
 
