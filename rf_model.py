@@ -1,11 +1,15 @@
 """Random Forest yield-class model (Low / Normal / High) for the dashboard.
 
-Rebuilds the model from random_forest.py with the settings that script chose by
-10-fold year-grouped cross-validation (max_depth=5, min_samples_leaf=48, 300 trees),
-so the app never has to load a pickled .joblib file and always matches the data.
+Rebuilds Ben's updated model (updated_random_forest.py) with the settings his
+GridSearchCV chose over 120 combinations with 10-fold year-grouped cross-validation:
+300 trees, max_depth=3, min_samples_leaf=96, max_features="sqrt", class_weight="balanced".
+The app retrains it from the data instead of loading the pickled .joblib file, so it
+always matches the data and never runs code from a downloaded file.
 
-Data: rf_data/dataset_final.csv (15 weather columns + yield_class) and
-      rf_data/dataset_final_groups.csv (the year of each row).
+Data: rf_data/updated_dataset_final.csv (12 weather columns + yield_class) and
+      rf_data/updated_dataset_final_groups.csv (the year of each row).
+winter_sown, mean_temp_c and sunshine_hrs were removed to reduce overfitting, so the
+model has no crop-type input: it predicts from the season's weather alone.
 One row = one crop x one year x one month, 2009-2025. Train = 2009-2021, test = 2022-2025.
 """
 import hashlib
@@ -23,17 +27,17 @@ from sklearn.metrics import (accuracy_score, confusion_matrix, f1_score, precisi
 from sklearn.model_selection import GroupKFold
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-DATA = os.path.join(BASE, "rf_data", "dataset_final.csv")
-YEARS = os.path.join(BASE, "rf_data", "dataset_final_groups.csv")
+DATA = os.path.join(BASE, "rf_data", "updated_dataset_final.csv")
+YEARS = os.path.join(BASE, "rf_data", "updated_dataset_final_groups.csv")
 CACHE = os.path.join(BASE, "rf_data", "evaluation_cache.json")
 
 CLASSES = ["Low", "Normal", "High"]
 SEED, TEST_YEARS = 42, 4
-PARAMS = {"n_estimators": 300, "max_depth": 5, "min_samples_leaf": 48, "random_state": SEED}
+PARAMS = {"n_estimators": 300, "max_depth": 3, "min_samples_leaf": 96, "max_features": "sqrt",
+          "class_weight": "balanced", "random_state": SEED}
 
 LABELS = {
-    "winter_sown": "Winter-sown crop", "mean_temp_c": "Monthly average temp (°C)",
-    "sunshine_hrs": "Monthly sunshine (hrs)", "winter_rain_mm": "Winter rain (mm)",
+    "winter_rain_mm": "Winter rain (mm)",
     "spring_rain_mm": "Spring rain (mm)", "early_summer_rain_mm": "Early-summer rain (mm)",
     "harvest_rain_mm": "Harvest rain (mm)", "spring_mean_temp_c": "Spring average temp (°C)",
     "summer_mean_temp_c": "Summer average temp (°C)", "summer_max_temp_c": "Summer max temp (°C)",
@@ -162,17 +166,14 @@ def _evaluate():
     }
 
 
-def typical_season(winter_sown=0):
+def typical_season():
     """Median of every column over the training years: the starting point for what-if inputs."""
     Xtr, *_ = split()
-    rows = Xtr[Xtr["winter_sown"] == winter_sown]
-    med = rows.median()
-    med["winter_sown"] = winter_sown
-    return med
+    return Xtr.median()
 
 
 def classify(season):
-    """Probabilities for Low / Normal / High for one season (a Series of the 15 columns)."""
+    """Probabilities for Low / Normal / High for one season (a Series of the 12 columns)."""
     rf = model()
     X = pd.DataFrame([season[rf.feature_names_in_]])
     proba = rf.predict_proba(X)[0]
