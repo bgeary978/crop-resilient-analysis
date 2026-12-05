@@ -70,7 +70,7 @@ jobs:
 
       - name: Upload package to S3
         run: |
-          VERSION_LABEL="build-${GITHUB_SHA::7}-${GITHUB_RUN_NUMBER}"
+          VERSION_LABEL="build-${GITHUB_SHA::7}-${GITHUB_RUN_NUMBER}-attempt-${GITHUB_RUN_ATTEMPT}"
           echo "VERSION_LABEL=$VERSION_LABEL" >> "$GITHUB_ENV"
           aws s3 cp application.zip \
             "s3://${{ vars.EB_S3_BUCKET }}/crop-resilient-analysis/${VERSION_LABEL}.zip"
